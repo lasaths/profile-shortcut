@@ -9,7 +9,7 @@ description: >-
   reload their shell profile, or pass extra args to dotnet/npm/pnpm/cargo/docker.
 metadata:
   author: lasaths
-  version: "1.6.0"
+  version: "1.7.0"
   license: MIT
 ---
 
@@ -24,7 +24,8 @@ metadata:
 - [ ] Read repo README → pick command (or ask user)
 - [ ] Edit the correct profile file (add or replace shortcut)
 - [ ] Reload profile in the same shell
-- [ ] Test the shortcut once
+- [ ] Test the shortcut once (subcommand if .ps1 has param(), not only help)
+- [ ] If shortcut wraps a .ps1 with param(), verify PositionalBinding=$false + ValueFromRemainingArguments
 - [ ] Confirm: shell, profile path, README source, usage
 ```
 
@@ -167,7 +168,7 @@ Do not only show a snippet — **edit the user's shell profile file** for them.
    - If a function/block with the same command name already exists, replace it entirely.
    - Otherwise append at the end, preceded by one blank line if the file is not empty.
 6. **Reload the profile** in the same shell (see Reloading below).
-7. **Test the shortcut** by running the command name once in the shell (or explain if the test cannot run in the agent's non-interactive session).
+7. **Test the shortcut** by running the command name once in the shell (or explain if the test cannot run in the agent's non-interactive session). If the target is a `.ps1` with `param()` and subcommands, test a real subcommand (e.g. `COMMAND_NAME build`), not only `-?` or `help` — help can succeed while subcommand forwarding is broken.
 8. **Confirm** what was added, which README snippet you used, profile path, and shell used.
 
 If profile editing fails (permissions, path not writable), show the snippet and manual steps as fallback.
@@ -189,6 +190,23 @@ function COMMAND_NAME {
 For npm scripts: `npm run build -- @args`
 
 **Hyphenated names** (e.g. `build-api`): valid in PowerShell as-is.
+
+**`.ps1` scripts with `param()`** (especially subcommand CLIs): use the call operator and explicit arg forwarding. A parameterless function with bare `@args` often passes `-?` / `help` but drops or mis-binds subcommand tokens.
+
+```powershell
+function COMMAND_NAME {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(ValueFromRemainingArguments = $true)]
+        [string[]] $RemainingArgs
+    )
+    Push-Location "REPO_PATH"
+    & "REPO_PATH\path\to\script.ps1" @RemainingArgs
+    Pop-Location
+}
+```
+
+Read the script's `param()` block before choosing the wrapper. `PositionalBinding = $false` stops the function from consuming positional tokens; `ValueFromRemainingArguments` collects everything for `@RemainingArgs` splatting into the script.
 
 ### bash / zsh (macOS, Linux, Git Bash)
 
@@ -288,6 +306,10 @@ macOS Terminal often sources `~/.bash_profile` instead. Edit whichever file is a
 **Wrong shell detected**
 
 Ask which terminal app and shell they use (Terminal.app/zsh, iTerm/zsh, Ubuntu/bash, Windows Terminal/PowerShell, etc.) and edit the matching profile.
+
+**PowerShell — shortcut help works but subcommands fail**
+
+The profile function likely uses bare `@args` without `PositionalBinding = $false` and `ValueFromRemainingArguments`. Replace with the `.ps1` wrapper pattern above, reload `$PROFILE`, then retest with a real subcommand — not only `-?` or `help`.
 
 ## Examples
 
