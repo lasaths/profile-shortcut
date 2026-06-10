@@ -10,7 +10,7 @@ description: >-
   reload profile, or pass args to dotnet/npm/pnpm/cargo/docker.
 metadata:
   author: lasaths
-  version: "1.8.0"
+  version: "1.9.0"
   license: MIT
 ---
 
@@ -24,7 +24,8 @@ metadata:
 - [ ] Resolve target path; verify it exists
 - [ ] Detect platform and active shell
 - [ ] Read target README → pick underlying command (or ask user)
-- [ ] Mode A: add/replace flat function | Mode B: add switch branch + update help UI
+- [ ] Mode A: add/replace flat function | Mode B: extend registry hashtables OR flat switch + help UI
+- [ ] Mode B: detect registry (`$MyCommands`) vs flat switch before editing
 - [ ] Reload profile in the same shell
 - [ ] Test with a real invocation and flags (not only help / my / my <group>)
 - [ ] If wrapping a .ps1 with param(), verify PositionalBinding=$false + ValueFromRemainingArguments
@@ -69,11 +70,22 @@ Use this skill when the user wants to:
 
 **Decision rules:**
 
-1. Read the profile first. If `function my` already exists → **extend Mode B** (add a group/command branch); do not add another top-level function for the same intent.
-2. User asks for grouped, personal, or namespaced shortcuts → **Mode B**.
-3. Single repo, single action, no existing `my` → offer both; default to **Mode A** unless the user prefers grouping.
+1. **Read the profile first** — detect which Mode B shape already exists:
+   - `$MyCommands` hashtable → **registry pattern** (extend hashtables; see below)
+   - `function my` with `switch` branches → **flat switch pattern** (add help row + switch branch)
+   - No `my` → choose skeleton based on expected growth (see Mode B variants)
+2. If `function my` already exists → **extend Mode B**; do not add another top-level function for the same intent.
+3. User asks for grouped, personal, or namespaced shortcuts → **Mode B**.
+4. Single repo, single action, no existing `my` → offer both; default to **Mode A** unless the user prefers grouping.
 
 Mode B is **PowerShell-only** today (colored help + `$args` forwarding). Mode A works on bash, zsh, fish, and PowerShell.
+
+**Mode B variants (PowerShell):**
+
+| Variant | Use when |
+|---------|----------|
+| **Registry** (recommended) | User already has `$MyCommands`, or expects many groups/commands |
+| **Flat switch** | First `my` with only 1–2 commands; minimal boilerplate |
 
 Concept for Mode B:
 
@@ -131,6 +143,8 @@ Run a directory check in the shell (e.g. `Test-Path` on Windows, `test -d` on Un
 If no folder is found, ask the user for the full repo path.
 
 After resolving the path, **verify the folder exists** before reading the README or editing any profile.
+
+**Mode B registry:** add the resolved path to `$MyRepoPaths` under a stable key (usually the folder name). Reference that key from `Entry.Repo` in `$MyCommands`.
 
 ## Detect platform and shell
 
@@ -203,7 +217,7 @@ Do not only show a snippet — **edit the user's shell profile file** for them.
 4. **Read the existing profile** with the Read tool before editing.
 5. **Add or update the shortcut**:
    - **Mode A**: If a function/block with the same command name already exists, replace it entirely. Otherwise append at the end, preceded by one blank line if the file is not empty.
-   - **Mode B**: If `function my` exists, read it and **extend** — add help entries plus outer/inner switch branches. Do not replace the whole dispatcher unless the user asks to restructure. If `my` does not exist, append the full skeleton (help helpers + dispatcher). Precede with one blank line if the file is not empty.
+   - **Mode B**: If `$MyCommands` exists, extend registry hashtables (+ special handler if needed). If `function my` exists with flat `switch`, extend help + branches. If `my` does not exist, append registry skeleton (preferred for multi-command) or flat switch skeleton (1–2 commands). Do not replace the whole dispatcher unless the user asks to restructure. Precede with one blank line if the file is not empty.
 6. **Reload the profile** in the same shell (see Reloading below).
 7. **Test the shortcut** by running a **real invocation with flags** in the shell (or explain if the agent's session cannot run it):
    - Mode A: e.g. `COMMAND_NAME -c Release`, not only bare `COMMAND_NAME` or `-?`
@@ -297,16 +311,109 @@ PowerShell-only. Placeholders below — never bake real paths or commands into t
 
 ### UI guidelines
 
-- Colored header with **`my`** highlighted (Cyan)
-- Groups as section labels (Yellow or White)
-- Rows: gray prefix + **cyan command** + gray description
+- Colored header with **`my`** highlighted (Cyan or Magenta)
+- Groups as section labels (Yellow) with optional tagline (DarkGray)
+- Rows: gray `my <group>` prefix + **cyan command** + gray description; align columns when possible
 - Usage line: `my <group> <command> [args]`
 - Partial help: `my <group>` lists only that group's commands
 - Unknown group/command: friendly `Write-Host` messages — avoid noisy `Write-Error`
+- **Single-action groups** (e.g. `my katha`): omit command column in help; `my <group> [args]` runs `_default`
 
-### Skeleton template
+### Registry pattern (recommended)
 
-Append or extend in `$PROFILE`. Replace `GROUP_NAME`, `COMMAND_NAME`, `REPO_PATH`, `REPO_COMMAND`, and description strings.
+Use when the profile already has `$MyCommands`, or the user will accumulate many shortcuts. One place to register repos, groups, and run logic — no growing `switch` trees.
+
+**Read the profile first.** If `$MyCommands` exists, extend these hashtables; do not replace the dispatcher or revert to flat switches.
+
+#### Registry schema
+
+```powershell
+$MyGitHub = Join-Path $env:USERPROFILE 'GitHub'   # or user's actual clone root
+
+$MyRepoPaths = @{
+    'REPO_KEY' = Join-Path $MyGitHub 'FolderName'
+    # one entry per repo; key matches Entry.Repo below
+}
+
+$MyGroupOrder = @('GROUP_A', 'GROUP_B')   # help display order
+
+$MyGroupMeta = @{
+    GROUP_A = @{ Tagline = 'short label'; SingleAction = $false }
+    GROUP_B = @{ Tagline = 'one-shot tool'; SingleAction = $true }
+}
+
+$MyCommands = @{
+    GROUP_A = @{
+        build = @{
+            Desc = 'Human description'
+            Repo = 'REPO_KEY'                              # key into $MyRepoPaths
+            Run  = { param([string[]] $a) dotnet build @a }
+        }
+    }
+    GROUP_B = @{
+        _default = @{
+            Desc = 'Runs without subcommand'
+            Repo = 'REPO_KEY'
+            Run  = { param([string[]] $a) uv run tool @a }
+        }
+    }
+}
+```
+
+**Entry fields:**
+
+| Field | Required | Purpose |
+|-------|----------|---------|
+| `Desc` | yes | Help text |
+| `Repo` | usually | Key into `$MyRepoPaths`; omitted only for `Special` handlers |
+| `Run` | usually | Scriptblock: `param([string[]] $a)` then the repo command; invoked after `Push-Location` |
+| `Special` | no | Named handler in `my` for non–cd+run cases (external script, fixed args, multi-step) |
+
+**Smart defaults inside `Run`:** when no args, run a sensible default (e.g. `if ($a.Count -eq 0) { dotnet build -c Release } else { dotnet build @a }`).
+
+**Location stack:** always wrap registry invocations in `Push-Location` / `try` / `finally` / `Pop-Location` so failures still restore cwd.
+
+#### Register a new command (registry)
+
+1. Add repo folder to `$MyRepoPaths` if missing (resolve path like Mode A).
+2. Add group to `$MyGroupOrder` and `$MyGroupMeta` if new group.
+3. Add command entry under `$MyCommands.<group>` (or `_default` for single-action).
+4. Read target README → implement `Run` scriptblock (or `Special` + handler function inside `my`).
+5. Reload `. $PROFILE`; test with real flags: `my GROUP COMMAND -c Release`.
+
+#### Special handlers
+
+When README command is not a simple `cd` + tool (wrapper script, baked-in project IDs, output paths):
+
+1. Set `Special = 'handler_name'` on the entry (no `Run` / `Repo` needed if fully custom).
+2. Add `function Invoke-MyHandlerName { param([string[]] $CliArgs) ... }` inside `my` (keeps profile namespace clean).
+3. Branch in dispatcher: `if ($entry.Special -eq 'handler_name') { Invoke-MyHandlerName $subArgs; return }`.
+
+#### Registry dispatcher core
+
+Keep `function my` thin: parse args → lookup `$MyCommands` → `Invoke-MyRegistryCommand` or special handler. Nested helpers (`Show-MyHelp`, `Write-MyCommandRow`, …) may live **inside** `my` to avoid polluting global scope.
+
+```powershell
+function Invoke-MyRegistryCommand {
+    param([hashtable] $Entry, [string[]] $SubArgs)
+    Push-Location $MyRepoPaths[$Entry.Repo]
+    try { & $Entry.Run $SubArgs }
+    finally { Pop-Location }
+}
+
+function my {
+    $RemainingArgs = @($args)
+    # ... Show-MyHelp, Show-MyGroupHelp (iterate $MyGroupOrder + $MyCommands) ...
+    # SingleAction: $subArgs = Skip 1; Invoke-MyRegistryCommand $MyCommands[$group]['_default']
+    # Normal: $subArgs = Skip 2; lookup $MyCommands[$group][$command]; Special or Invoke-MyRegistryCommand
+}
+```
+
+Help is **generated from `$MyCommands`** — do not maintain duplicate `Write-MyCommand` rows per command.
+
+### Flat switch skeleton (minimal)
+
+Use for the first `my` with only 1–2 commands, or when the user explicitly wants no registry. Append or extend in `$PROFILE`. Replace `GROUP_NAME`, `COMMAND_NAME`, `REPO_PATH`, `REPO_COMMAND`, and description strings.
 
 ```powershell
 function Write-MyCommand {
@@ -388,7 +495,9 @@ function my {
 }
 ```
 
-### Register a new group or command
+### Register a new group or command (flat switch only)
+
+Skip if using the **registry pattern** — update hashtables instead.
 
 1. Add a `Write-MyCommand` row in `Show-MyHelp` under the group section label.
 2. Add matching rows in `Show-MyGroupHelp` for that group.
@@ -531,11 +640,21 @@ User: Add `my api build` for repo `MyApi`.
 4. Add help rows + switch branches, reload `. $PROFILE`
 5. Test: `my api build -c Release` (not only `my` or `my api`)
 
-**Windows (PowerShell) — extend existing `my`**
+**Windows (PowerShell) — extend existing `my` (registry)**
 
 User: Add `my web dev` for repo `my-site`.
 
-1. Read `$PROFILE` — `function my` exists; extend, do not replace
+1. Read `$PROFILE` — `$MyCommands` exists; extend hashtables only
+2. Add `my-site` to `$MyRepoPaths`; add `web` to `$MyGroupOrder` / `$MyGroupMeta` if new
+3. Add `dev` entry with `Run = { param([string[]] $a) pnpm dev @a }`
+4. Read README → confirm `pnpm dev`
+5. Test: `my web dev --host`
+
+**Windows (PowerShell) — extend existing `my` (flat switch)**
+
+User: Add `my web dev` for repo `my-site`.
+
+1. Read `$PROFILE` — `function my` exists with `switch`; extend, do not replace
 2. Add `web` group (or new command under existing group) in help + switches
 3. Read README → `pnpm dev`
 4. Test: `my web dev --host`
