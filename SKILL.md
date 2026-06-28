@@ -7,10 +7,11 @@ description: >-
   PowerShell). Resolves repo paths from ~/GitHub or common folders, edits the
   user's default shell on Windows (PowerShell), macOS, and Linux (bash, zsh,
   fish). Use for terminal shortcuts, profile aliases, grouped personal commands,
-  reload profile, or pass args to dotnet/npm/pnpm/cargo/docker.
+  cross-repo maintenance (parallel git pull-all / status-all), reload profile, or
+  pass args to dotnet/npm/pnpm/cargo/docker.
 metadata:
   author: lasaths
-  version: "1.9.0"
+  version: "1.10.0"
   license: MIT
 ---
 
@@ -58,6 +59,7 @@ Use this skill when the user wants to:
 * Run a repo-specific command from a specific folder
 * Make a command like `bapp`, `build-api`, `run-site`, or another custom name
 * Group multiple shortcuts under a personal CLI: `my <group> <command> [args]`
+* Run a command across **all** repos at once (e.g. parallel `git pull` of every repo, abort-safe on conflict)
 * Reload their shell profile
 * Pass extra arguments to the underlying command
 
@@ -388,6 +390,56 @@ When README command is not a simple `cd` + tool (wrapper script, baked-in projec
 1. Set `Special = 'handler_name'` on the entry (no `Run` / `Repo` needed if fully custom).
 2. Add `function Invoke-MyHandlerName { param([string[]] $CliArgs) ... }` inside `my` (keeps profile namespace clean).
 3. Branch in dispatcher: `if ($entry.Special -eq 'handler_name') { Invoke-MyHandlerName $subArgs; return }`.
+
+#### Cross-repo (fleet) commands
+
+Some commands act on **every** repo, not one — e.g. pull all, status all, fetch all. These are `Special` handlers that iterate `$MyRepoPaths` instead of `cd`-ing into a single `Entry.Repo`.
+
+Register without a `Repo` (the handler owns the looping):
+
+```powershell
+git = @{
+    pull = @{ Desc = 'Fast-forward pull every repo (skips on conflict)'; Special = 'pullall' }
+}
+```
+
+Handler — key choices below the code:
+
+```powershell
+function Invoke-GitPullAll {
+    $results = $MyRepoPaths.GetEnumerator() | ForEach-Object -ThrottleLimit 8 -Parallel {
+        $name = $_.Key
+        $path = $_.Value
+        if (-not (Test-Path (Join-Path $path '.git'))) { return }
+
+        $out = git -C $path pull --ff-only 2>&1
+        $status = if ($LASTEXITCODE -ne 0) { 'skipped' }
+                  elseif ($out -match 'Already up to date') { 'up to date' }
+                  else { 'updated' }
+        [pscustomobject]@{ Name = $name; Status = $status }
+    }
+
+    $skipped = @()
+    foreach ($r in ($results | Sort-Object Name)) {
+        Write-Host ("  {0,-36} " -f $r.Name) -NoNewline
+        switch ($r.Status) {
+            'updated'    { Write-Host 'updated' -ForegroundColor Green }
+            'up to date' { Write-Host 'up to date' -ForegroundColor DarkGray }
+            'skipped'    { Write-Host 'SKIPPED (not fast-forward)' -ForegroundColor Red; $skipped += $r.Name }
+        }
+    }
+    if ($skipped.Count -gt 0) {
+        Write-Host ("  {0} repo(s) need manual attention:" -f $skipped.Count) -ForegroundColor Red
+        $skipped | ForEach-Object { Write-Host ("    - {0}" -f $_) -ForegroundColor Yellow }
+    }
+}
+```
+
+- **Abort-safe by construction:** `git pull --ff-only` refuses to merge when a clean fast-forward isn't possible, so no merge ever starts and there is nothing to `--abort`. Report the refusal; never auto-merge across a fleet.
+- **`git -C $path`** instead of `Push-Location` — each parallel runspace stays isolated; no shared cwd to corrupt.
+- **`ForEach-Object -Parallel`** (PowerShell 7+) collapses network-bound waits — a 15-repo serial pull (~1 min) drops to seconds. Throttle 8 is a sane default. On Windows PowerShell 5.1, drop `-Parallel` for a plain serial `foreach`.
+- **Inside `-Parallel` use only `$_` and locals.** Outer variables need `$using:`; enumerating `$MyRepoPaths` outside the block avoids that.
+- Wire it like any special handler: `if ($entry.Special -eq 'pullall') { Invoke-GitPullAll; return }`.
 
 #### Registry dispatcher core
 
