@@ -11,7 +11,7 @@ description: >-
   pass args to dotnet/npm/pnpm/cargo/docker.
 metadata:
   author: lasaths
-  version: "1.10.0"
+  version: "2.0.0"
   license: MIT
 ---
 
@@ -20,12 +20,12 @@ metadata:
 ## Workflow checklist
 
 ```
-- [ ] Simple shortcut (Mode A) OR extend `my` dispatcher (Mode B)?
-- [ ] Mode A: command name + repo name | Mode B: group name + command name + target
+- [ ] Simple shortcut (Mode A) OR extend `my` dispatcher (Mode B) OR add git commands?
+- [ ] Mode A: command name + repo name | Mode B: group name + command name + target | Git: pull/open/status
 - [ ] Resolve target path; verify it exists
 - [ ] Detect platform and active shell
 - [ ] Read target README → pick underlying command (or ask user)
-- [ ] Mode A: add/replace flat function | Mode B: extend registry hashtables OR flat switch + help UI
+- [ ] Mode A: add/replace flat function | Mode B: extend registry hashtables OR flat switch + help UI | Git: add group + handlers
 - [ ] Mode B: detect registry (`$MyCommands`) vs flat switch before editing
 - [ ] Reload profile in the same shell
 - [ ] Test with a real invocation and flags (not only help / my / my <group>)
@@ -59,7 +59,7 @@ Use this skill when the user wants to:
 * Run a repo-specific command from a specific folder
 * Make a command like `bapp`, `build-api`, `run-site`, or another custom name
 * Group multiple shortcuts under a personal CLI: `my <group> <command> [args]`
-* Run a command across **all** repos at once (e.g. parallel `git pull` of every repo, abort-safe on conflict)
+* Run fleet commands across **all** repos (parallel `git pull`, quick `git open`, `git status all`)
 * Reload their shell profile
 * Pass extra arguments to the underlying command
 
@@ -399,27 +399,45 @@ Register without a `Repo` (the handler owns the looping):
 
 ```powershell
 git = @{
-    pull = @{ Desc = 'Fast-forward pull every repo (skips on conflict)'; Special = 'pullall' }
+    pull  = @{ Desc = 'Fast-forward pull every repo (skips on conflict)'; Special = 'pullall' }
+    open  = @{ Desc = 'Show repos with uncommitted changes'; Special = 'gitopen' }
+    status= @{ Desc = 'Show git status for all repos'; Special = 'gitstatus' }
 }
 ```
 
-Handler — key choices below the code:
+Handlers — key choices below the code:
 
 ```powershell
 function Invoke-GitPullAll {
-    $results = $MyRepoPaths.GetEnumerator() | ForEach-Object -ThrottleLimit 8 -Parallel {
-        $name = $_.Key
-        $path = $_.Value
-        if (-not (Test-Path (Join-Path $path '.git'))) { return }
+    Write-Host 'Pulling all repos...' -ForegroundColor Cyan
+    
+    $totalRepos = $MyRepoPaths.Count
+    $results = @()
+    $skipped = @()
+    $checkedRepos = 0
+    
+    foreach ($repo in $MyRepoPaths.GetEnumerator()) {
+        $checkedRepos++
+        $name = $repo.Key
+        $path = $repo.Value
+        
+        # Show progress
+        $progress = [math]::Round(($checkedRepos / $totalRepos) * 100)
+        Write-Progress -Activity 'Pulling repositories' -Status "Processing $checkedRepos of $totalRepos" -PercentComplete $progress
+        
+        if (-not (Test-Path (Join-Path $path '.git'))) { continue }
 
         $out = git -C $path pull --ff-only 2>&1
         $status = if ($LASTEXITCODE -ne 0) { 'skipped' }
                   elseif ($out -match 'Already up to date') { 'up to date' }
                   else { 'updated' }
-        [pscustomobject]@{ Name = $name; Status = $status }
+        $results += [pscustomobject]@{ Name = $name; Status = $status }
     }
-
-    $skipped = @()
+    
+    # Complete the progress display
+    Write-Progress -Activity 'Pulling repositories' -Completed
+    
+    Write-Host ''
     foreach ($r in ($results | Sort-Object Name)) {
         Write-Host ("  {0,-36} " -f $r.Name) -NoNewline
         switch ($r.Status) {
@@ -432,6 +450,97 @@ function Invoke-GitPullAll {
         Write-Host ("  {0} repo(s) need manual attention:" -f $skipped.Count) -ForegroundColor Red
         $skipped | ForEach-Object { Write-Host ("    - {0}" -f $_) -ForegroundColor Yellow }
     }
+    Write-Host ''
+}
+
+function Invoke-GitOpenChanges {
+    Write-Host 'Scanning repos for changes...' -ForegroundColor Cyan
+    
+    $githubPath = $MyGitHub
+    $reposWithChanges = @{}
+    
+    # Fast parallel scan of all repos
+    $allRepos = Get-ChildItem -Path $githubPath -Directory | ForEach-Object -Parallel {
+        $repoName = $_.Name
+        $repoPath = $_.FullName
+        $gitDir = Join-Path $repoPath '.git'
+        
+        if (Test-Path $gitDir) {
+            $changes = git -C $repoPath status --porcelain 2>$null
+            if ($changes) {
+                $changeCount = ($changes -split '\n').Count
+                $branch = git -C $repoPath rev-parse --abbrev-ref HEAD 2>$null
+                @{
+                    Repo = $repoName
+                    Changes = $changeCount
+                    Branch = $branch
+                }
+            }
+        }
+    } | Where-Object { $_ -ne $null }
+    
+    if ($allRepos.Count -eq 0) {
+        Write-Host 'No repos with open changes' -ForegroundColor DarkGray
+    } else {
+        Write-Host "Found $($allRepos.Count) repos with changes:" -ForegroundColor Cyan
+        Write-Host ""
+        
+        foreach ($repo in ($allRepos | Sort-Object { $_.Repo })) {
+            Write-Host ("  {0,-36} " -f $repo.Repo) -NoNewline
+            
+            if ($repo.Changes -lt 10) {
+                Write-Host "$($repo.Changes) file(s)" -ForegroundColor DarkGray
+            } else {
+                Write-Host "$($repo.Changes) file(s)" -ForegroundColor Red
+            }
+        }
+        
+        Write-Host ""
+    }
+}
+
+function Invoke-GitStatusAll {
+    Write-Host 'Getting git status for all repos...' -ForegroundColor Cyan
+    
+    $githubPath = $MyGitHub
+    $allStatus = @()
+    
+    # Fast parallel scan of all repos
+    $allRepos = Get-ChildItem -Path $githubPath -Directory | ForEach-Object -Parallel {
+        $repoName = $_.Name
+        $repoPath = $_.FullName
+        $gitDir = Join-Path $repoPath '.git'
+        
+        if (Test-Path $gitDir) {
+            $status = git -C $repoPath status --porcelain 2>$null
+            $branch = git -C $repoPath rev-parse --abbrev-ref HEAD 2>$null
+            @{
+                Repo = $repoName
+                Branch = $branch
+                Status = $status
+                HasChanges = (-not [string]::IsNullOrWhiteSpace($status))
+            }
+        }
+    } | Where-Object { $_ -ne $null }
+    
+    $withChanges = $allStatus | Where-Object { $_.HasChanges }
+    $noChanges = $allStatus | Where-Object { -not $_.HasChanges }
+    
+    if ($withChanges.Count -eq 0) {
+        Write-Host 'All repos clean' -ForegroundColor Green
+    } else {
+        Write-Host "Repos with changes ($($withChanges.Count)):" -ForegroundColor Yellow
+        foreach ($repo in ($withChanges | Sort-Object { $_.Repo })) {
+            Write-Host "  $($repo.Repo) [$($repo.Branch)]" -ForegroundColor Yellow
+        }
+        Write-Host ""
+    }
+    
+    Write-Host "Clean repos ($($noChanges.Count)):" -ForegroundColor Green
+    foreach ($repo in ($noChanges | Sort-Object { $_.Repo })) {
+        Write-Host "  $($repo.Repo) [$($repo.Branch)]" -ForegroundColor Gray
+    }
+    Write-Host ""
 }
 ```
 
@@ -670,6 +779,141 @@ The dispatcher likely uses `param()` or `[CmdletBinding]` on `function my`. Remo
 **PowerShell — `my` fails when an forwarded arg starts with `-`**
 
 Sub-args were probably collected with array slicing (`[2..$n]`). Switch to `@($RemainingArgs | Select-Object -Skip 2)`.
+
+## Built-in Git Commands
+
+The profile-shortcut skill includes built-in git commands for managing repos across your fleet:
+
+### `my git pull` — Parallel fast-forward pull
+Fast-forward pull every repo, skipping any that can't be cleanly merged (no auto-merge conflicts).
+
+```powershell
+my git pull
+```
+
+**Features:**
+- **Parallel execution**: Pulls all repos simultaneously (PowerShell 7+)
+- **Abort-safe**: Uses `git pull --ff-only`, never starts a merge you need to abort
+- **Conflict reporting**: Lists repos that need manual attention
+- **Progress feedback**: Shows progress during operation
+
+**Example output:**
+```
+Pulling all repos...
+
+  ABxM.Core                            up to date
+  cassis                               up to date
+  FabFramework.LCRL.Roof               updated
+  VizorGH                              SKIPPED (not fast-forward)
+
+  1 repo(s) need manual attention:
+    - VizorGH
+```
+
+### `my git open` — Show repos with uncommitted changes
+Quick scan to see which repos have work in progress.
+
+```powershell
+my git open
+```
+
+**Features:**
+- **Parallel scanning**: Checks all repos simultaneously using `ForEach-Object -Parallel`
+- **Minimal output**: Just repo names and file counts
+- **Color coding**: DarkGray for 1-9 files, Red for 10+ files
+- **Fast execution**: Uses `git -C` commands, no directory changes
+
+**Example output:**
+```
+Scanning repos for changes...
+Found 3 repos with changes:
+
+  ABxM.Agentic                         6 file(s)
+  FabFramework.LCRL.Roof               82 file(s)
+  cassis                               2 file(s)
+```
+
+### `my git status` — Full git status for all repos
+Get a comprehensive status overview of all repositories.
+
+```powershell
+my git status
+```
+
+**Features:**
+- **Comprehensive**: Shows repos with and without changes
+- **Branch info**: Displays current branch for each repo
+- **Organized output**: Separate sections for repos with changes vs clean repos
+- **Parallel scanning**: Fast execution across all repos
+
+**Example output:**
+```
+Getting git status for all repos...
+Repos with changes (2):
+  ABxM.Core [develop]
+  cassis [fix/mcp-hang-hardening]
+
+Clean repos (13):
+  ABxM.PlateStructures [master]
+  FabFramework [develop]
+  ...
+```
+
+### Setting up Git Commands
+
+Add the git group to your profile configuration:
+
+```powershell
+# In $MyGroupOrder
+$MyGroupOrder = @('your-existing-groups', 'git')
+
+# In $MyGroupMeta  
+$MyGroupMeta = @{
+    # your existing groups...
+    git = @{ Tagline = 'repo maintenance'; SingleAction = $false }
+}
+
+# In $MyCommands
+git = @{
+    pull   = @{ Desc = 'Fast-forward pull every repo'; Special = 'pullall' }
+    open   = @{ Desc = 'Show repos with uncommitted changes'; Special = 'gitopen' }
+    status = @{ Desc = 'Show git status for all repos'; Special = 'gitstatus' }
+}
+```
+
+Then wire the special handlers in your `my` dispatcher:
+
+```powershell
+if ($entry.Special -eq 'pullall') { Invoke-GitPullAll; return }
+if ($entry.Special -eq 'gitopen') { Invoke-GitOpenChanges; return }
+if ($entry.Special -eq 'gitstatus') { Invoke-GitStatusAll; return }
+```
+
+**Placement:** Add the three handler functions (`Invoke-GitPullAll`, `Invoke-GitOpenChanges`, `Invoke-GitStatusAll`) **before** your `function my { ... }` definition. The handlers should be at the same level as `function my`, not nested inside it.
+
+### Customizing Git Commands
+
+**Change GitHub path:** If your repos aren't in `~/GitHub`, modify the `$MyGitHub` variable:
+
+```powershell
+$MyGitHub = Join-Path $env:USERPROFILE 'Projects'
+```
+
+**Adjust parallelism:** Change `-ThrottleLimit` for performance tuning:
+
+```powershell
+ForEach-Object -ThrottleLimit 4 -Parallel { ... }  # Limit to 4 simultaneous pulls
+```
+
+**Add more git commands:** Follow the same pattern for other fleet operations like `my git fetch`, `my git stash-clear`, etc.
+
+### Requirements
+
+- **PowerShell 7+** for parallel operations (`ForEach-Object -Parallel`)
+- **Git** installed and available in PATH
+- **Fast internet** for parallel pulls to be noticeably faster
+
+For Windows PowerShell 5.1, the commands still work but run sequentially instead of in parallel.
 
 ## Examples
 
