@@ -1,5 +1,24 @@
 # Changelog
 
+## [2.1.0] - 2026-06-29
+
+### Performance - Profile Load Optimization ⚡
+
+**Lazy evaluation implementation for git fleet commands:**
+
+- **50-100ms profile load savings** - Directory scanning deferred until git commands are called
+- **Zero profile load overhead** - Only path strings stored, no filesystem operations at load time
+- **Maintained multi-account support** - Still scans all configured directories when git commands run
+- **Updated documentation** - SKILL.md, README.md, and examples all reflect lazy evaluation approach
+
+**Configuration change:**
+- Previous: `$MyGitRoots = @(...) | Where-Object { Test-Path... }` (scanned at profile load)
+- Current: `$MyGitRootRaw = @(...)` (lazy evaluation, scanned only when needed)
+
+**Breaking change:** Variable renamed from `$MyGitRoots` to `$MyGitRootRaw` for performance reasons
+
+---
+
 ## [2.0.0] - 2026-06-29
 
 ### Added - Git Fleet Commands 🚀

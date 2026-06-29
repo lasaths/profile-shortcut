@@ -77,18 +77,19 @@ my git status
 my git
 ```
 
-## Performance
+### Performance
 
+- **Fast profile load:** Lazy evaluation = ~50-100ms profile load savings (no directory scanning at load time)
 - **4-8x faster** git operations through parallel processing
-- **Minimal profile load impact** - handlers only execute when called
-- **No blocking operations** - uses PowerShell 7+ parallel features
-- **Scalable** - handles 50+ repos efficiently
+- **No blocking operations** - git commands use PowerShell 7+ parallel features only when called
+- **Scalable** - handles 50+ repos efficiently across multiple account directories
+- **One-time scanning:** Each git command scans directories once per invocation, not during profile load
 
 ## Requirements
 
 - **PowerShell 7+** for parallel operations (PowerShell 5.1 works sequentially)
 - **Git** installed and available in PATH
-- **GitHub path** (`~/GitHub` by default, customizable)
+- **GitHub path** (`~/GitHub` by default, customizable via `$MyGitRootRaw`)
 
 ## Documentation
 

@@ -2,27 +2,54 @@
 # Add this to your Microsoft.PowerShell_profile.ps1
 
 # ============================================
-# 1. Git Handler Functions (add before function my)
+# 1. Multi-Account Configuration (add at top of profile)
+# ============================================
+#
+# PERFORMANCE NOTE: This uses lazy evaluation to minimize profile load impact.
+# Path strings are stored here; directory scanning only occurs when git commands run.
+
+$MyGitHub = Join-Path $env:USERPROFILE 'GitHub'
+
+# Multiple git account directories for fleet commands (lazy evaluation)
+# Only scanned when git commands are actually called
+$MyGitRootRaw = @(
+    $MyGitHub,                              # Primary GitHub account
+    Join-Path $env:USERPROFILE 'Projects',  # Projects directory  
+    Join-Path $env:USERPROFILE 'Developer', # Developer directory
+    Join-Path $env:USERPROFILE 'repos'      # repos directory
+)
+
+# ============================================
+# 2. Git Handler Functions (add before function my)
 # ============================================
 
 function Invoke-GitPullAll {
     Write-Host 'Pulling all repos...' -ForegroundColor Cyan
     
-    $totalRepos = $MyRepoPaths.Count
+    # Collect all repos from all git root directories (lazy evaluation)
+    $allRepoPaths = @()
+    foreach ($root in $MyGitRootRaw) {
+        if (Test-Path $root -PathType Container) {
+            $allRepoPaths += Get-ChildItem -Path $root -Directory
+        }
+    }
+    
+    $totalRepos = $allRepoPaths.Count
     $results = @()
     $skipped = @()
     $checkedRepos = 0
     
-    foreach ($repo in $MyRepoPaths.GetEnumerator()) {
+    foreach ($repo in $allRepoPaths) {
         $checkedRepos++
-        $name = $repo.Key
-        $path = $repo.Value
+        $name = $repo.Name
+        $path = $repo.FullName
+        
+        # Skip if not a git repo
+        if (-not (Test-Path (Join-Path $path '.git'))) { continue }
         
         # Show progress
         $progress = [math]::Round(($checkedRepos / $totalRepos) * 100)
         Write-Progress -Activity 'Pulling repositories' -Status "Processing $checkedRepos of $totalRepos" -PercentComplete $progress
-        
-        if (-not (Test-Path (Join-Path $path '.git'))) { continue }
 
         $out = git -C $path pull --ff-only 2>&1
         $status = if ($LASTEXITCODE -ne 0) { 'skipped' }
@@ -53,11 +80,18 @@ function Invoke-GitPullAll {
 function Invoke-GitOpenChanges {
     Write-Host 'Scanning repos for changes...' -ForegroundColor Cyan
     
-    $githubPath = $MyGitHub
     $reposWithChanges = @{}
     
+    # Collect all repos from all git root directories (lazy evaluation)
+    $allRepoPaths = @()
+    foreach ($root in $MyGitRootRaw) {
+        if (Test-Path $root -PathType Container) {
+            $allRepoPaths += Get-ChildItem -Path $root -Directory
+        }
+    }
+    
     # Fast parallel scan of all repos
-    $allRepos = Get-ChildItem -Path $githubPath -Directory | ForEach-Object -Parallel {
+    $allRepos = $allRepoPaths | ForEach-Object -Parallel {
         $repoName = $_.Name
         $repoPath = $_.FullName
         $gitDir = Join-Path $repoPath '.git'
@@ -97,11 +131,18 @@ function Invoke-GitOpenChanges {
 function Invoke-GitStatusAll {
     Write-Host 'Getting git status for all repos...' -ForegroundColor Cyan
     
-    $githubPath = $MyGitHub
+    # Collect all repos from all git root directories (lazy evaluation)
+    $allRepoPaths = @()
+    foreach ($root in $MyGitRootRaw) {
+        if (Test-Path $root -PathType Container) {
+            $allRepoPaths += Get-ChildItem -Path $root -Directory
+        }
+    }
+    
     $allStatus = @()
     
     # Fast parallel scan of all repos
-    $allRepos = Get-ChildItem -Path $githubPath -Directory | ForEach-Object -Parallel {
+    $allRepos = $allRepoPaths | ForEach-Object -Parallel {
         $repoName = $_.Name
         $repoPath = $_.FullName
         $gitDir = Join-Path $repoPath '.git'

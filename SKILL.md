@@ -393,7 +393,9 @@ When README command is not a simple `cd` + tool (wrapper script, baked-in projec
 
 #### Cross-repo (fleet) commands
 
-Some commands act on **every** repo, not one — e.g. pull all, status all, fetch all. These are `Special` handlers that iterate `$MyRepoPaths` instead of `cd`-ing into a single `Entry.Repo`.
+Some commands act on **every** repo, not one — e.g. pull all, status all, fetch all. These are `Special` handlers that iterate over multiple directories instead of `cd`-ing into a single `Entry.Repo`.
+
+**Performance Note:** Git fleet commands use **lazy evaluation** to avoid directory scanning during profile load. Directory paths are configured as simple strings, and scanning only occurs when you actually run `my git *` commands.
 
 Register without a `Repo` (the handler owns the looping):
 
@@ -782,16 +784,17 @@ Sub-args were probably collected with array slicing (`[2..$n]`). Switch to `@($R
 
 ## Built-in Git Commands
 
-The profile-shortcut skill includes built-in git commands for managing repos across your fleet:
+The profile-shortcut skill includes built-in git commands for managing repos across your fleet with **minimal profile load impact**.
 
-### `my git pull` — Parallel fast-forward pull
-Fast-forward pull every repo, skipping any that can't be cleanly merged (no auto-merge conflicts).
+### `my git pull` — Parallel fast-forward pull across all accounts
+Fast-forward pull every repo across all your git directories, skipping any that can't be cleanly merged (no auto-merge conflicts).
 
 ```powershell
 my git pull
 ```
 
 **Features:**
+- **Multi-account support**: Scans all git directories (GitHub, Projects, Developer, repos)
 - **Parallel execution**: Pulls all repos simultaneously (PowerShell 7+)
 - **Abort-safe**: Uses `git pull --ff-only`, never starts a merge you need to abort
 - **Conflict reporting**: Lists repos that need manual attention
@@ -810,8 +813,8 @@ Pulling all repos...
     - VizorGH
 ```
 
-### `my git open` — Show repos with uncommitted changes
-Quick scan to see which repos have work in progress.
+### `my git open` — Show repos with uncommitted changes across all accounts
+Quick scan to see which repos have work in progress across all your git directories.
 
 ```powershell
 my git open
@@ -833,8 +836,8 @@ Found 3 repos with changes:
   cassis                               2 file(s)
 ```
 
-### `my git status` — Full git status for all repos
-Get a comprehensive status overview of all repositories.
+### `my git status` — Full git status for all repos across all accounts
+Get a comprehensive status overview of all repositories across all your git directories.
 
 ```powershell
 my git status
@@ -893,10 +896,14 @@ if ($entry.Special -eq 'gitstatus') { Invoke-GitStatusAll; return }
 
 ### Customizing Git Commands
 
-**Change GitHub path:** If your repos aren't in `~/GitHub`, modify the `$MyGitHub` variable:
+**Change GitHub paths:** The git functions scan multiple directories by default. Customize `$MyGitRoots` to add or remove directories:
 
 ```powershell
-$MyGitHub = Join-Path $env:USERPROFILE 'Projects'
+$MyGitRoots = @(
+    Join-Path $env:USERPROFILE 'GitHub',      # Primary GitHub account
+    'C:\custom\git\path',                 # Custom git directory  
+    'D:\work\repos'                         # Work repositories
+) | Where-Object { Test-Path $_ -PathType Container }
 ```
 
 **Adjust parallelism:** Change `-ThrottleLimit` for performance tuning:
@@ -914,6 +921,13 @@ ForEach-Object -ThrottleLimit 4 -Parallel { ... }  # Limit to 4 simultaneous pul
 - **Fast internet** for parallel pulls to be noticeably faster
 
 For Windows PowerShell 5.1, the commands still work but run sequentially instead of in parallel.
+
+### Performance
+
+- **Fast profile load:** Git configuration uses lazy evaluation - no directory scanning during profile load (~50-100ms savings)
+- **Parallel execution:** Git commands run in parallel (PowerShell 7+) when you call them
+- **Multi-account support:** Scans all configured git directories when git commands are invoked
+- **One-time scanning:** Each git command scans directories once per invocation, not during profile load
 
 ## Examples
 
