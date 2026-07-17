@@ -7,11 +7,11 @@ description: >-
   PowerShell). Resolves repo paths from ~/GitHub or common folders, edits the
   user's default shell on Windows (PowerShell), macOS, and Linux (bash, zsh,
   fish). Use for terminal shortcuts, profile aliases, grouped personal commands,
-  cross-repo maintenance (parallel git pull-all / status-all), reload profile, or
+  cross-repo maintenance (git pull / sync / open / status), reload profile, or
   pass args to dotnet/npm/pnpm/cargo/docker.
 metadata:
   author: lasaths
-  version: "2.0.0"
+  version: "2.1.0"
   license: MIT
 ---
 
@@ -21,7 +21,7 @@ metadata:
 
 ```
 - [ ] Simple shortcut (Mode A) OR extend `my` dispatcher (Mode B) OR add git commands?
-- [ ] Mode A: command name + repo name | Mode B: group name + command name + target | Git: pull/open/status
+- [ ] Mode A: command name + repo name | Mode B: group name + command name + target | Git: pull/sync/open/status
 - [ ] Resolve target path; verify it exists
 - [ ] Detect platform and active shell
 - [ ] Read target README → pick underlying command (or ask user)
@@ -59,7 +59,7 @@ Use this skill when the user wants to:
 * Run a repo-specific command from a specific folder
 * Make a command like `bapp`, `build-api`, `run-site`, or another custom name
 * Group multiple shortcuts under a personal CLI: `my <group> <command> [args]`
-* Run fleet commands across **all** repos (parallel `git pull`, quick `git open`, `git status all`)
+* Run fleet commands across **all** repos (`git pull`, `git sync` pull+push, `git open`, `git status`)
 * Reload their shell profile
 * Pass extra arguments to the underlying command
 
@@ -401,9 +401,10 @@ Register without a `Repo` (the handler owns the looping):
 
 ```powershell
 git = @{
-    pull  = @{ Desc = 'Fast-forward pull every repo (skips on conflict)'; Special = 'pullall' }
-    open  = @{ Desc = 'Show repos with uncommitted changes'; Special = 'gitopen' }
-    status= @{ Desc = 'Show git status for all repos'; Special = 'gitstatus' }
+    pull   = @{ Desc = 'Fast-forward pull every repo (skips on conflict)'; Special = 'pullall' }
+    sync   = @{ Desc = 'Pull then push every repo (ff-only; skips on conflict)'; Special = 'gitsync' }
+    open   = @{ Desc = 'Show repos with uncommitted changes'; Special = 'gitopen' }
+    status = @{ Desc = 'Show git status for all repos'; Special = 'gitstatus' }
 }
 ```
 
@@ -451,6 +452,51 @@ function Invoke-GitPullAll {
     if ($skipped.Count -gt 0) {
         Write-Host ("  {0} repo(s) need manual attention:" -f $skipped.Count) -ForegroundColor Red
         $skipped | ForEach-Object { Write-Host ("    - {0}" -f $_) -ForegroundColor Yellow }
+    }
+    Write-Host ''
+}
+
+# ponytail: pull then push per repo; rebase/merge when sync alone isn't enough
+function Invoke-GitSyncAll {
+    Write-Host 'Syncing all repos (pull + push)...' -ForegroundColor Cyan
+    $allRepoPaths = @()
+    foreach ($root in $MyGitRootRaw) {
+        if (Test-Path $root -PathType Container) {
+            $allRepoPaths += Get-ChildItem -Path $root -Directory
+        }
+    }
+    $results = @(); $failed = @(); $n = 0
+    foreach ($repo in $allRepoPaths) {
+        $n++; $name = $repo.Name; $path = $repo.FullName
+        if (-not (Test-Path (Join-Path $path '.git'))) { continue }
+        Write-Progress -Activity 'Syncing repositories' -Status "$n / $($allRepoPaths.Count)" -PercentComplete ([math]::Round(($n / $allRepoPaths.Count) * 100))
+        $pullOut = git -C $path pull --ff-only 2>&1
+        if ($LASTEXITCODE -ne 0) { $results += [pscustomobject]@{ Name = $name; Status = 'pull skipped' }; continue }
+        $pulled = $pullOut -notmatch 'Already up to date'
+        $pushOut = git -C $path push 2>&1
+        if ($LASTEXITCODE -ne 0) { $results += [pscustomobject]@{ Name = $name; Status = 'push failed' }; continue }
+        $pushed = $pushOut -notmatch 'Everything up-to-date'
+        $status = if ($pulled -and $pushed) { 'pulled+pushed' } elseif ($pulled) { 'pulled' } elseif ($pushed) { 'pushed' } else { 'up to date' }
+        $results += [pscustomobject]@{ Name = $name; Status = $status }
+    }
+    Write-Progress -Activity 'Syncing repositories' -Completed
+    Write-Host ''
+    foreach ($r in ($results | Sort-Object Name)) {
+        Write-Host ("  {0,-36} " -f $r.Name) -NoNewline
+        switch ($r.Status) {
+            'pulled+pushed' { Write-Host 'pulled + pushed' -ForegroundColor Green }
+            'pulled'        { Write-Host 'pulled' -ForegroundColor Green }
+            'pushed'        { Write-Host 'pushed' -ForegroundColor Green }
+            'up to date'    { Write-Host 'up to date' -ForegroundColor DarkGray }
+            'pull skipped'  { Write-Host 'SKIPPED (pull not ff)' -ForegroundColor Red; $failed += $r.Name }
+            'push failed'   { Write-Host 'PUSH FAILED' -ForegroundColor Red; $failed += $r.Name }
+        }
+    }
+    Write-Host ''
+    if ($failed.Count -eq 0) { Write-Host '  All repos synced.' -ForegroundColor Green }
+    else {
+        Write-Host ("  {0} repo(s) need manual attention:" -f $failed.Count) -ForegroundColor Red
+        $failed | ForEach-Object { Write-Host ("    - {0}" -f $_) -ForegroundColor Yellow }
     }
     Write-Host ''
 }
@@ -550,7 +596,8 @@ function Invoke-GitStatusAll {
 - **`git -C $path`** instead of `Push-Location` — each parallel runspace stays isolated; no shared cwd to corrupt.
 - **`ForEach-Object -Parallel`** (PowerShell 7+) collapses network-bound waits — a 15-repo serial pull (~1 min) drops to seconds. Throttle 8 is a sane default. On Windows PowerShell 5.1, drop `-Parallel` for a plain serial `foreach`.
 - **Inside `-Parallel` use only `$_` and locals.** Outer variables need `$using:`; enumerating `$MyRepoPaths` outside the block avoids that.
-- Wire it like any special handler: `if ($entry.Special -eq 'pullall') { Invoke-GitPullAll; return }`.
+- Wire it like any special handler: `if ($entry.Special -eq 'pullall') { Invoke-GitPullAll; return }` (same for `gitsync` → `Invoke-GitSyncAll`, etc.).
+- **`my git sync`:** after a successful `pull --ff-only`, run `git push`. Report `pulled` / `pushed` / `pulled+pushed` / `up to date`; on pull refusal or push failure list the repo for manual attention. Keep sync serial (push after pull per repo) — do not parallelize pull+push on the same path.
 
 #### Registry dispatcher core
 
@@ -813,6 +860,32 @@ Pulling all repos...
     - VizorGH
 ```
 
+### `my git sync` — Pull then push every repo
+Fast-forward pull, then push, for every repo across your git directories. Skips repos that cannot pull cleanly; reports push failures separately.
+
+```powershell
+my git sync
+```
+
+**Features:**
+- **Pull + push**: `git pull --ff-only` then `git push` per repo
+- **Abort-safe pull**: same `--ff-only` rules as `my git pull`
+- **Status labels**: `pulled`, `pushed`, `pulled + pushed`, `up to date`, or failure
+- **Serial per repo**: push waits for that repo's pull (safe; not fleet-parallel)
+
+**Example output:**
+```
+Syncing all repos (pull + push)...
+
+  ABxM.Core                            up to date
+  cassis                               pulled
+  FabFramework                         pushed
+  VizorGH                              SKIPPED (pull not ff)
+
+  1 repo(s) need manual attention:
+    - VizorGH
+```
+
 ### `my git open` — Show repos with uncommitted changes across all accounts
 Quick scan to see which repos have work in progress across all your git directories.
 
@@ -879,6 +952,7 @@ $MyGroupMeta = @{
 # In $MyCommands
 git = @{
     pull   = @{ Desc = 'Fast-forward pull every repo'; Special = 'pullall' }
+    sync   = @{ Desc = 'Pull then push every repo (ff-only)'; Special = 'gitsync' }
     open   = @{ Desc = 'Show repos with uncommitted changes'; Special = 'gitopen' }
     status = @{ Desc = 'Show git status for all repos'; Special = 'gitstatus' }
 }
@@ -888,11 +962,12 @@ Then wire the special handlers in your `my` dispatcher:
 
 ```powershell
 if ($entry.Special -eq 'pullall') { Invoke-GitPullAll; return }
+if ($entry.Special -eq 'gitsync') { Invoke-GitSyncAll; return }
 if ($entry.Special -eq 'gitopen') { Invoke-GitOpenChanges; return }
 if ($entry.Special -eq 'gitstatus') { Invoke-GitStatusAll; return }
 ```
 
-**Placement:** Add the three handler functions (`Invoke-GitPullAll`, `Invoke-GitOpenChanges`, `Invoke-GitStatusAll`) **before** your `function my { ... }` definition. The handlers should be at the same level as `function my`, not nested inside it.
+**Placement:** Add the handler functions (`Invoke-GitPullAll`, `Invoke-GitSyncAll`, `Invoke-GitOpenChanges`, `Invoke-GitStatusAll`) inside `function my` (nested, keeps global scope clean) or at the same level as `my`. Nesting is fine — wire the `Special` branches in the same dispatcher.
 
 ### Customizing Git Commands
 
